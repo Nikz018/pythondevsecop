@@ -1,0 +1,181 @@
+rules:
+  # -------------------------------------------------------
+  # PYTHON SECURITY: Hardcoded Secrets
+  # -------------------------------------------------------
+  - id: hardcoded-secret-password
+    patterns:
+      - pattern: $VAR = "..."
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i)(password|passwd|pwd|secret|token|api_key|apikey|access_key)
+    message: |
+      Potential hardcoded secret in variable '$VAR'. 
+      Use environment variables or a secrets manager instead.
+    languages: [python]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-798
+      owasp: A07:2021
+
+  # -------------------------------------------------------
+  # PYTHON SECURITY: SQL Injection
+  # -------------------------------------------------------
+  - id: python-sql-injection-format
+    patterns:
+      - pattern: |
+          $CUR.execute("..." % ...)
+    message: |
+      Possible SQL injection via string formatting in cursor.execute().
+      Use parameterized queries instead: cursor.execute("SELECT ... WHERE id = %s", (user_id,))
+    languages: [python]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-89
+      owasp: A03:2021
+
+  - id: python-sql-injection-fstring
+    patterns:
+      - pattern: |
+          $CUR.execute(f"...")
+    message: |
+      Possible SQL injection via f-string in cursor.execute().
+      Use parameterized queries instead.
+    languages: [python]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-89
+      owasp: A03:2021
+
+  # -------------------------------------------------------
+  # PYTHON SECURITY: Command Injection
+  # -------------------------------------------------------
+  - id: python-subprocess-shell-true
+    pattern: subprocess.run(..., shell=True, ...)
+    message: |
+      Using shell=True with subprocess is dangerous if any part of the command
+      comes from user input. Consider shell=False with a list of arguments.
+    languages: [python]
+    severity: WARNING
+    metadata:
+      category: security
+      cwe: CWE-78
+      owasp: A03:2021
+
+  - id: python-os-system
+    pattern: os.system(...)
+    message: |
+      os.system() is vulnerable to command injection. 
+      Use subprocess with shell=False instead.
+    languages: [python]
+    severity: WARNING
+    metadata:
+      category: security
+      cwe: CWE-78
+
+  # -------------------------------------------------------
+  # PYTHON SECURITY: Deserialization
+  # -------------------------------------------------------
+  - id: python-pickle-load
+    patterns:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+    message: |
+      Deserializing untrusted data with pickle is dangerous and can lead to
+      remote code execution. Use JSON or another safe format.
+    languages: [python]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-502
+      owasp: A08:2021
+
+  # -------------------------------------------------------
+  # PYTHON SECURITY: Weak Cryptography
+  # -------------------------------------------------------
+  - id: python-weak-hash-md5
+    patterns:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.new("md5", ...)
+    message: |
+      MD5 is cryptographically broken. Use SHA-256 or better for security-sensitive
+      hashing. For passwords, use bcrypt, argon2, or scrypt.
+    languages: [python]
+    severity: WARNING
+    metadata:
+      category: security
+      cwe: CWE-327
+      owasp: A02:2021
+
+  - id: python-weak-hash-sha1
+    pattern: hashlib.sha1(...)
+    message: |
+      SHA-1 is cryptographically weak. Prefer SHA-256 or SHA-3 for security use.
+    languages: [python]
+    severity: WARNING
+    metadata:
+      category: security
+      cwe: CWE-327
+
+  # -------------------------------------------------------
+  # PYTHON SECURITY: Flask/Django Misconfigurations
+  # -------------------------------------------------------
+  - id: flask-debug-true
+    pattern: app.run(..., debug=True, ...)
+    message: |
+      Flask debug mode is enabled. This exposes an interactive debugger and 
+      should never be used in production.
+    languages: [python]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-94
+      owasp: A05:2021
+
+  - id: flask-secret-key-hardcoded
+    patterns:
+      - pattern: app.secret_key = "..."
+      - pattern: app.config['SECRET_KEY'] = "..."
+    message: |
+      Flask secret key is hardcoded. Move to an environment variable:
+      app.secret_key = os.environ.get('SECRET_KEY')
+    languages: [python]
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-798
+
+  # -------------------------------------------------------
+  # PYTHON SECURITY: Path Traversal
+  # -------------------------------------------------------
+  - id: python-open-path-traversal
+    patterns:
+      - pattern: open($PATH, ...)
+      - pattern-not: open("...", ...)
+    message: |
+      Potential path traversal if $PATH comes from user input.
+      Validate and sanitize file paths using os.path.realpath() and check 
+      they remain within expected directories.
+    languages: [python]
+    severity: WARNING
+    metadata:
+      category: security
+      cwe: CWE-22
+      owasp: A01:2021
+
+  # -------------------------------------------------------
+  # PYTHON SECURITY: XML External Entity (XXE)
+  # -------------------------------------------------------
+  - id: python-xxe-etree
+    pattern: xml.etree.ElementTree.parse(...)
+    message: |
+      xml.etree.ElementTree does not protect against XXE by default.
+      Use defusedxml library for safe XML parsing.
+    languages: [python]
+    severity: WARNING
+    metadata:
+      category: security
+      cwe: CWE-611
+      owasp: A05:2021

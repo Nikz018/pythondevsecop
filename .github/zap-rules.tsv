@@ -1,0 +1,47 @@
+# ZAP Scan Rules Configuration
+# Format: rule_id	WARN|IGNORE|FAIL	description
+# Reference: https://www.zaproxy.org/docs/alerts/
+
+# Information Disclosure
+10021	WARN	X-Content-Type-Options Header Missing
+10020	WARN	X-Frame-Options Header Not Set
+10035	WARN	Strict-Transport-Security Header Not Set
+10038	WARN	Content Security Policy (CSP) Header Not Set
+10055	WARN	CSP Scanner
+10096	WARN	Timestamp Disclosure
+
+# Authentication Issues
+10105	FAIL	Weak Authentication Method
+10202	FAIL	Absence of Anti-CSRF Tokens
+
+# Injection Attacks — Always FAIL
+40012	FAIL	Cross Site Scripting (Reflected)
+40014	FAIL	Cross Site Scripting (Persistent)
+40016	FAIL	Cross Site Scripting (Persistent) - Prime
+40017	FAIL	Cross Site Scripting (Persistent) - Spider
+40018	FAIL	SQL Injection
+40019	FAIL	SQL Injection - MySQL
+40020	FAIL	SQL Injection - Hypersonic SQL
+40021	FAIL	SQL Injection - Oracle
+40022	FAIL	SQL Injection - PostgreSQL
+40024	FAIL	SQL Injection - SQLite
+40026	FAIL	Cross Site Scripting (DOM Based)
+40027	FAIL	SQL Injection - MsSQL
+40028	FAIL	CRLF Injection
+40029	FAIL	Trace.axd Information Leak
+40032	FAIL	.htaccess Information Leak
+40034	FAIL	.env Information Leak
+
+# Path Traversal
+6	FAIL	Path Traversal
+
+# Remote File Inclusion
+7	FAIL	Remote File Inclusion
+
+# Server Side Include
+40009	FAIL	Server Side Include
+
+# Application Error — WARN
+90022	WARN	Application Error Disclosure
+90019	FAIL	Server Side Code Injection
+90020	FAIL	Remote OS Command Injection

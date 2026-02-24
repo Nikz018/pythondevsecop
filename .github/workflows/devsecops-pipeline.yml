@@ -1,0 +1,421 @@
+name: 🔐 DevSecOps Security Pipeline
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+env:
+  PYTHON_VERSION: "3.11"
+  APP_PORT: 8080
+  ZAP_TARGET_URL: "http://localhost:8080"
+
+jobs:
+  # ============================================================
+  # JOB 1: SECRET DETECTION - Gitleaks
+  # Runs first — fail fast if secrets are committed
+  # ============================================================
+  secrets-detection:
+    name: 🔑 Secret Detection (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for secret scanning
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true  # Report but don't block
+
+      - name: Upload Gitleaks Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-report
+          path: results/gitleaks-report.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # ============================================================
+  # JOB 2: SAST - Semgrep
+  # Static Application Security Testing
+  # ============================================================
+  sast-semgrep:
+    name: 🔍 SAST - Semgrep
+    runs-on: ubuntu-latest
+    needs: secrets-detection
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Semgrep
+        run: pip install semgrep
+
+      - name: Run Semgrep SAST Scan
+        run: |
+          mkdir -p results/sast
+          semgrep scan \
+            --config=auto \
+            --config=p/python \
+            --config=p/owasp-top-ten \
+            --config=p/django \
+            --config=p/flask \
+            --config=p/secrets \
+            --config=p/sql-injection \
+            --config=p/xss \
+            --json \
+            --output results/sast/semgrep-results.json \
+            --sarif-output results/sast/semgrep-results.sarif \
+            . || true
+
+      - name: Generate Semgrep Summary
+        if: always()
+        run: |
+          python3 .github/scripts/parse_semgrep.py \
+            --input results/sast/semgrep-results.json \
+            --output results/sast/semgrep-summary.txt || true
+          cat results/sast/semgrep-summary.txt || echo "No summary generated"
+
+      - name: Upload Semgrep SAST Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sast-semgrep-results
+          path: results/sast/
+          retention-days: 30
+
+  # ============================================================
+  # JOB 3: SCA - Trivy + pip-audit
+  # Software Composition Analysis (dependency vulnerabilities)
+  # ============================================================
+  sca-dependency-scan:
+    name: 📦 SCA - Trivy + pip-audit
+    runs-on: ubuntu-latest
+    needs: secrets-detection
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install pip-audit
+        run: pip install pip-audit
+
+      - name: Run pip-audit (Python dependencies)
+        run: |
+          mkdir -p results/sca
+          # Scan requirements.txt if it exists
+          if [ -f requirements.txt ]; then
+            pip-audit \
+              -r requirements.txt \
+              --format=json \
+              --output=results/sca/pip-audit-results.json || true
+          else
+            echo '{"dependencies": [], "vulnerabilities": []}' > results/sca/pip-audit-results.json
+            echo "⚠️  No requirements.txt found, skipping pip-audit"
+          fi
+
+      - name: Run Trivy Filesystem Scan (SCA)
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'json'
+          output: 'results/sca/trivy-fs-results.json'
+          severity: 'CRITICAL,HIGH,MEDIUM'
+          exit-code: '0'
+
+      - name: Run Trivy Table Report
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'table'
+          severity: 'CRITICAL,HIGH,MEDIUM'
+          exit-code: '0'
+
+      - name: Generate SCA Summary
+        if: always()
+        run: |
+          python3 .github/scripts/parse_sca.py \
+            --trivy results/sca/trivy-fs-results.json \
+            --pip-audit results/sca/pip-audit-results.json \
+            --output results/sca/sca-summary.txt || true
+          cat results/sca/sca-summary.txt || echo "No SCA summary generated"
+
+      - name: Upload SCA Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sca-dependency-results
+          path: results/sca/
+          retention-days: 30
+
+  # ============================================================
+  # JOB 4: CONTAINER SECURITY - Trivy Image Scan
+  # Scans Docker image for OS + library vulnerabilities
+  # ============================================================
+  container-security:
+    name: 🐳 Container Security - Trivy Image Scan
+    runs-on: ubuntu-latest
+    needs: secrets-detection
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build Docker Image
+        run: |
+          if [ -f Dockerfile ]; then
+            docker build -t devsecops-app:${{ github.sha }} .
+          else
+            echo "No Dockerfile found, creating minimal test image..."
+            docker pull python:3.11-slim
+            docker tag python:3.11-slim devsecops-app:${{ github.sha }}
+          fi
+
+      - name: Run Trivy Image Scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: 'devsecops-app:${{ github.sha }}'
+          format: 'json'
+          output: 'results/container/trivy-image-results.json'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '0'
+
+      - name: Run Trivy Image Table Report
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: 'devsecops-app:${{ github.sha }}'
+          format: 'table'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '0'
+
+      - name: Create results directory
+        run: mkdir -p results/container
+
+      - name: Upload Container Scan Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-security-results
+          path: results/container/
+          retention-days: 30
+
+  # ============================================================
+  # JOB 5: LICENSE COMPLIANCE
+  # Checks open-source license compatibility
+  # ============================================================
+  license-compliance:
+    name: 📋 License Compliance
+    runs-on: ubuntu-latest
+    needs: secrets-detection
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install pip-licenses
+        run: pip install pip-licenses
+
+      - name: Install project dependencies
+        run: |
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt || true
+          else
+            echo "No requirements.txt found"
+          fi
+
+      - name: Run License Check
+        run: |
+          mkdir -p results/license
+          pip-licenses \
+            --format=json \
+            --output-file=results/license/licenses.json \
+            --with-urls \
+            --with-description || true
+
+          # Check for copyleft / problematic licenses
+          pip-licenses \
+            --format=plain-vertical \
+            --output-file=results/license/licenses-summary.txt || true
+
+          # Flag dangerous licenses
+          python3 .github/scripts/check_licenses.py \
+            --input results/license/licenses.json \
+            --output results/license/license-violations.txt || true
+
+          cat results/license/license-violations.txt || echo "No license violations found"
+
+      - name: Upload License Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: license-compliance-results
+          path: results/license/
+          retention-days: 30
+
+  # ============================================================
+  # JOB 6: DAST - OWASP ZAP
+  # Dynamic Application Security Testing (runs against live app)
+  # ============================================================
+  dast-owasp-zap:
+    name: 🌐 DAST - OWASP ZAP
+    runs-on: ubuntu-latest
+    needs: [sast-semgrep, sca-dependency-scan]  # Run after SAST & SCA pass
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt || true
+          fi
+          # Install a simple web server fallback
+          pip install flask gunicorn
+
+      - name: Start Application (or mock server)
+        run: |
+          mkdir -p results/dast
+
+          # Try starting the actual app
+          if [ -f app/main.py ]; then
+            echo "Starting application from app/main.py..."
+            cd app && python main.py &
+          elif [ -f main.py ]; then
+            echo "Starting application from main.py..."
+            python main.py &
+          elif [ -f manage.py ]; then
+            echo "Starting Django application..."
+            python manage.py runserver 0.0.0.0:${{ env.APP_PORT }} &
+          else
+            echo "No app entry point found. Starting mock Flask server for ZAP scan..."
+            python3 .github/scripts/mock_app.py &
+          fi
+
+          # Wait for app to be ready
+          echo "Waiting for application to start..."
+          for i in {1..30}; do
+            if curl -s http://localhost:${{ env.APP_PORT }} > /dev/null 2>&1; then
+              echo "✅ Application is ready!"
+              break
+            fi
+            echo "Attempt $i/30: App not ready yet, waiting..."
+            sleep 2
+          done
+
+      - name: Run OWASP ZAP Baseline Scan
+        uses: zaproxy/action-baseline@v0.12.0
+        with:
+          target: ${{ env.ZAP_TARGET_URL }}
+          rules_file_name: '.github/zap-rules.tsv'
+          cmd_options: '-a'
+          fail_action: false
+          artifact_name: zap-baseline-report
+        continue-on-error: true
+
+      - name: Run OWASP ZAP Full Scan (API)
+        uses: zaproxy/action-full-scan@v0.10.0
+        with:
+          target: ${{ env.ZAP_TARGET_URL }}
+          fail_action: false
+          artifact_name: zap-full-scan-report
+        continue-on-error: true
+
+      - name: Copy ZAP Reports to Results
+        if: always()
+        run: |
+          mkdir -p results/dast
+          cp zap-baseline-report.html results/dast/ 2>/dev/null || true
+          cp zap-full-scan-report.html results/dast/ 2>/dev/null || true
+          cp report_json.json results/dast/zap-results.json 2>/dev/null || true
+          ls -la results/dast/ || echo "No ZAP reports found"
+
+      - name: Upload DAST ZAP Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dast-owasp-zap-results
+          path: results/dast/
+          retention-days: 30
+
+  # ============================================================
+  # JOB 7: SECURITY REPORT - Consolidated Summary
+  # Merges all scan results into one downloadable HTML report
+  # ============================================================
+  security-report:
+    name: 📊 Consolidated Security Report
+    runs-on: ubuntu-latest
+    needs: [sast-semgrep, sca-dependency-scan, container-security, license-compliance, dast-owasp-zap]
+    if: always()
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Download All Scan Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-results/
+
+      - name: Install Report Dependencies
+        run: pip install jinja2
+
+      - name: Generate Consolidated HTML Report
+        run: |
+          python3 .github/scripts/generate_report.py \
+            --results-dir all-results/ \
+            --output security-report.html \
+            --commit ${{ github.sha }} \
+            --branch ${{ github.ref_name }} \
+            --repo ${{ github.repository }}
+
+      - name: Upload Consolidated Security Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: "🔐 FINAL-Security-Report-${{ github.sha }}"
+          path: security-report.html
+          retention-days: 90
+
+      - name: Print Security Summary
+        run: |
+          echo "=================================================="
+          echo "🔐 DevSecOps Pipeline Complete!"
+          echo "=================================================="
+          echo "Commit : ${{ github.sha }}"
+          echo "Branch : ${{ github.ref_name }}"
+          echo "Repo   : ${{ github.repository }}"
+          echo ""
+          echo "📦 Artifacts available for download:"
+          echo "  ✅ sast-semgrep-results"
+          echo "  ✅ sca-dependency-results"
+          echo "  ✅ container-security-results"
+          echo "  ✅ license-compliance-results"
+          echo "  ✅ dast-owasp-zap-results"
+          echo "  ✅ 🔐 FINAL-Security-Report"
+          echo "=================================================="
