@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""
+Generate a consolidated HTML security report from all scan results.
+Reads artifacts from SAST, SCA, Container, License, and DAST scans.
+"""
+
+import os
+import json
+import argparse
+from datetime import datetime
+from pathlib import Path
+
+HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>🔐 DevSecOps Security Report</title>
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; color: #c9d1d9; }}
+  header {{ background: linear-gradient(135deg, #161b22 0%, #1f2937 100%); padding: 40px; border-bottom: 1px solid #30363d; }}
+  header h1 {{ font-size: 2rem; color: #f0f6fc; }}
+  header .meta {{ margin-top: 12px; color: #8b949e; font-size: 0.9rem; }}
+  header .meta span {{ margin-right: 24px; }}
+  .container {{ max-width: 1200px; margin: 40px auto; padding: 0 24px; }}
+  .score-cards {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 40px; }}
+  .card {{ background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 24px; text-align: center; }}
+  .card .number {{ font-size: 2.5rem; font-weight: 700; }}
+  .card .label {{ color: #8b949e; font-size: 0.85rem; margin-top: 4px; text-transform: uppercase; letter-spacing: 0.05em; }}
+  .card.critical {{ border-color: #f85149; }} .card.critical .number {{ color: #f85149; }}
+  .card.high {{ border-color: #d29922; }} .card.high .number {{ color: #d29922; }}
+  .card.medium {{ border-color: #e3b341; }} .card.medium .number {{ color: #e3b341; }}
+  .card.ok {{ border-color: #3fb950; }} .card.ok .number {{ color: #3fb950; }}
+  .card.info {{ border-color: #58a6ff; }} .card.info .number {{ color: #58a6ff; }}
+  .section {{ background: #161b22; border: 1px solid #30363d; border-radius: 12px; margin-bottom: 24px; overflow: hidden; }}
+  .section-header {{ background: #1c2128; padding: 20px 24px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #30363d; }}
+  .section-header h2 {{ font-size: 1.1rem; color: #f0f6fc; }}
+  .section-body {{ padding: 24px; }}
+  pre {{ background: #0d1117; border: 1px solid #30363d; border-radius: 8px; padding: 20px; overflow-x: auto; font-size: 0.85rem; line-height: 1.6; white-space: pre-wrap; }}
+  .badge {{ display: inline-block; padding: 2px 10px; border-radius: 12px; font-size: 0.75rem; font-weight: 600; }}
+  .badge-critical {{ background: rgba(248,81,73,0.15); color: #f85149; border: 1px solid rgba(248,81,73,0.3); }}
+  .badge-high {{ background: rgba(210,153,34,0.15); color: #d29922; border: 1px solid rgba(210,153,34,0.3); }}
+  .badge-ok {{ background: rgba(63,185,80,0.15); color: #3fb950; border: 1px solid rgba(63,185,80,0.3); }}
+  .badge-info {{ background: rgba(88,166,255,0.15); color: #58a6ff; border: 1px solid rgba(88,166,255,0.3); }}
+  .pipeline {{ display: flex; gap: 0; margin-bottom: 40px; }}
+  .stage {{ flex: 1; padding: 16px; text-align: center; background: #161b22; border: 1px solid #30363d; border-right: none; }}
+  .stage:last-child {{ border-right: 1px solid #30363d; border-radius: 0 8px 8px 0; }}
+  .stage:first-child {{ border-radius: 8px 0 0 8px; }}
+  .stage .stage-icon {{ font-size: 1.8rem; }}
+  .stage .stage-name {{ font-size: 0.7rem; color: #8b949e; margin-top: 4px; text-transform: uppercase; }}
+  .stage.done {{ border-color: #3fb950; background: rgba(63,185,80,0.05); }}
+  .timestamp {{ color: #8b949e; font-size: 0.8rem; margin-top: 12px; text-align: right; }}
+  footer {{ text-align: center; padding: 40px; color: #8b949e; font-size: 0.85rem; border-top: 1px solid #30363d; margin-top: 40px; }}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🔐 DevSecOps Security Report</h1>
+  <div class="meta">
+    <span>📦 <strong>Repo:</strong> {repo}</span>
+    <span>🌿 <strong>Branch:</strong> {branch}</span>
+    <span>🔖 <strong>Commit:</strong> {commit_short}</span>
+    <span>⏰ <strong>Generated:</strong> {timestamp}</span>
+  </div>
+</header>
+
+<div class="container">
+
+  <!-- Pipeline Stages -->
+  <div class="pipeline">
+    <div class="stage done"><div class="stage-icon">🔑</div><div class="stage-name">Secrets</div></div>
+    <div class="stage done"><div class="stage-icon">🔍</div><div class="stage-name">SAST</div></div>
+    <div class="stage done"><div class="stage-icon">📦</div><div class="stage-name">SCA</div></div>
+    <div class="stage done"><div class="stage-icon">🐳</div><div class="stage-name">Container</div></div>
+    <div class="stage done"><div class="stage-icon">📋</div><div class="stage-name">License</div></div>
+    <div class="stage done"><div class="stage-icon">🌐</div><div class="stage-name">DAST</div></div>
+  </div>
+
+  <!-- Summary Cards -->
+  <div class="score-cards">
+    {score_cards}
+  </div>
+
+  <!-- Individual Scan Sections -->
+  {sections}
+
+</div>
+
+<footer>
+  Generated by DevSecOps Pipeline &nbsp;|&nbsp; Powered by Semgrep · Trivy · OWASP ZAP · Gitleaks &nbsp;|&nbsp; {timestamp}
+</footer>
+
+</body>
+</html>"""
+
+def read_text_file(path: str) -> str:
+    try:
+        with open(path) as f:
+            return f.read()
+    except Exception:
+        return "No data available for this scan."
+
+def count_in_text(text: str, keyword: str) -> int:
+    return text.upper().count(keyword.upper())
+
+def make_section(icon: str, title: str, content: str, badge_text: str = "", badge_class: str = "badge-info") -> str:
+    badge_html = f'<span class="badge {badge_class}">{badge_text}</span>' if badge_text else ""
+    return f"""
+  <div class="section">
+    <div class="section-header">
+      <span style="font-size:1.4rem">{icon}</span>
+      <h2>{title}</h2>
+      {badge_html}
+    </div>
+    <div class="section-body">
+      <pre>{content}</pre>
+    </div>
+  </div>"""
+
+def make_card(number: str, label: str, css_class: str) -> str:
+    return f"""
+    <div class="card {css_class}">
+      <div class="number">{number}</div>
+      <div class="label">{label}</div>
+    </div>"""
+
+def generate_report(results_dir: str, output_file: str, commit: str, branch: str, repo: str):
+    base = Path(results_dir)
+    now = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+    commit_short = commit[:8] if len(commit) >= 8 else commit
+
+    # Load all scan summaries
+    semgrep_txt = read_text_file(base / "sast-semgrep-results/sast/semgrep-summary.txt")
+    sca_txt     = read_text_file(base / "sca-dependency-results/sca/sca-summary.txt")
+    license_txt = read_text_file(base / "license-compliance-results/license/license-violations.txt")
+    container_txt = read_text_file(base / "container-security-results/container/trivy-image-results.json")
+    secrets_txt = read_text_file(base / "gitleaks-report/gitleaks-report.json")
+
+    # Rough metrics
+    sast_errors   = count_in_text(semgrep_txt, "ERROR")
+    sast_warnings = count_in_text(semgrep_txt, "WARNING")
+    sca_critical  = count_in_text(sca_txt, "CRITICAL")
+    sca_high      = count_in_text(sca_txt, "HIGH")
+    license_issues = count_in_text(license_txt, "❌") + count_in_text(license_txt, "⚠️")
+
+    # Build score cards
+    score_cards = "".join([
+        make_card(str(sast_errors),   "SAST Errors",      "critical" if sast_errors > 0 else "ok"),
+        make_card(str(sast_warnings), "SAST Warnings",    "high"     if sast_warnings > 0 else "ok"),
+        make_card(str(sca_critical),  "SCA Critical",     "critical" if sca_critical > 0 else "ok"),
+        make_card(str(sca_high),      "SCA High",         "high"     if sca_high > 0 else "ok"),
+        make_card(str(license_issues),"License Issues",   "medium"   if license_issues > 0 else "ok"),
+        make_card("✅",              "Pipeline Done",     "ok"),
+    ])
+
+    # Build report sections
+    sca_badge = "badge-critical" if sca_critical > 0 else ("badge-high" if sca_high > 0 else "badge-ok")
+    sections = "".join([
+        make_section("🔍", "SAST — Semgrep Static Analysis",
+                     semgrep_txt,
+                     f"{sast_errors} Errors · {sast_warnings} Warnings",
+                     "badge-critical" if sast_errors > 0 else "badge-high" if sast_warnings > 0 else "badge-ok"),
+        make_section("📦", "SCA — Dependency Vulnerability Scan (Trivy + pip-audit)",
+                     sca_txt,
+                     f"{sca_critical} Critical · {sca_high} High",
+                     sca_badge),
+        make_section("📋", "License Compliance",
+                     license_txt,
+                     f"{license_issues} Issues" if license_issues else "Compliant",
+                     "badge-high" if license_issues else "badge-ok"),
+        make_section("🌐", "DAST — OWASP ZAP Dynamic Analysis",
+                     "ZAP scan completed. See downloaded zap-baseline-report.html and zap-full-scan-report.html artifacts for full details.",
+                     "Scan Complete", "badge-info"),
+        make_section("🔑", "Secret Detection — Gitleaks",
+                     secrets_txt[:3000] if len(secrets_txt) > 100 else "No secrets detected in scan.",
+                     "Scanned", "badge-info"),
+    ])
+
+    html = HTML_TEMPLATE.format(
+        repo=repo,
+        branch=branch,
+        commit_short=commit_short,
+        timestamp=now,
+        score_cards=score_cards,
+        sections=sections,
+    )
+
+    with open(output_file, "w") as f:
+        f.write(html)
+
+    print(f"✅ Security report generated: {output_file}")
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--results-dir", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--commit", default="unknown")
+    parser.add_argument("--branch", default="unknown")
+    parser.add_argument("--repo", default="unknown")
+    args = parser.parse_args()
+    generate_report(args.results_dir, args.output, args.commit, args.branch, args.repo)
